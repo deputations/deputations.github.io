@@ -441,8 +441,18 @@
           <h2 style="margin:0">🎗 Awaiting verification <span id="vfHdrCount" class="muted"></span></h2>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <input id="vfSearch" placeholder="Search post / org / ministry / city…" style="width:260px" />
+            <label class="muted" style="display:flex;gap:4px;align-items:center;font-size:13px">Level:
+              <select id="vfLevel" style="width:auto"><option value="">All</option></select>
+            </label>
             <label class="muted" style="display:flex;gap:4px;align-items:center;font-size:13px">Source:
               <select id="vfSource" style="width:auto"><option value="">All</option></select>
+            </label>
+            <label class="muted" style="display:flex;gap:4px;align-items:center;font-size:13px">Status:
+              <select id="vfStatus" style="width:auto">
+                <option value="live">Live only (default)</option>
+                <option value="all">Live + Expired</option>
+                <option value="expired">Expired only</option>
+              </select>
             </label>
             <label class="muted" style="display:flex;gap:4px;align-items:center;font-size:13px">Sort:
               <select id="vfSort" style="width:auto"></select>
@@ -616,6 +626,6 @@
   <script src="config.js?v=sb8"></script>
   <script src="enrich.js?v=elig-20261018-lines"></script>
   <script src="shared/vacancy-utils.js?v=elig-20261018-lines"></script>
-  <script src="admin-ingest.js?v=sb57"></script>
+  <script src="admin-ingest.js?v=sb58"></script>
 </body>
 </html>

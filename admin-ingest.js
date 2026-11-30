@@ -1016,6 +1016,8 @@ function wireApp() {
   RESTORE_SOURCE = ui.draftSource || '';
   RESTORE_MG_SOURCE = ui.mgSource || '';
   RESTORE_VF_SOURCE = ui.vfSource || '';
+  RESTORE_VF_LEVEL = ui.vfLevel || '';
+  if ($('vfStatus')) $('vfStatus').value = ['live', 'all', 'expired'].includes(ui.vfStatus) ? ui.vfStatus : 'live';
   if ($('draftSearch')) $('draftSearch').value = ui.draftSearch || '';
   if ($('mgSearch')) $('mgSearch').value = ui.mgSearch || '';
   if ($('vfSearch')) $('vfSearch').value = ui.vfSearch || '';
@@ -1060,6 +1062,14 @@ function wireApp() {
   if ($('vfRefresh')) $('vfRefresh').onclick = () => loadVerifyQueue();
   if ($('vfSource')) $('vfSource').onchange = () => {
     VERIFY_PAGE = 1; saveUI({ vfSource: $('vfSource').value, vfPage: 1 });
+    renderVerifyQueue();
+  };
+  if ($('vfLevel')) $('vfLevel').onchange = () => {
+    VERIFY_PAGE = 1; saveUI({ vfLevel: $('vfLevel').value, vfPage: 1 });
+    renderVerifyQueue();
+  };
+  if ($('vfStatus')) $('vfStatus').onchange = () => {
+    VERIFY_PAGE = 1; saveUI({ vfStatus: $('vfStatus').value, vfPage: 1 });
     renderVerifyQueue();
   };
   if ($('vfSort')) $('vfSort').innerHTML = sortOptionsHtml(ui.vfSort || 'upload');
@@ -2775,6 +2785,7 @@ let VERIFY_PAGE = 1;
 let VERIFY_TOTAL = 0;
 let VERIFY_ROWS = [];
 let RESTORE_VF_SOURCE = '';
+let RESTORE_VF_LEVEL = '';
 
 const VF_SELECT = [
   'id', 'vacancy_id', 'post_name', 'organisation', 'department', 'ministry',
@@ -2804,6 +2815,7 @@ async function loadVerifyQueue(page = VERIFY_PAGE) {
       `vacancies?status=eq.approved&admin_verified=eq.false&select=${VF_SELECT}&order=created_at.desc,id.asc`,
     );
     populateVerifySourceFilter();
+    populateVerifyLevelFilter();
     renderVerifyQueue();
     loadVerifyCount();
   } catch (e) {
@@ -2823,11 +2835,39 @@ function populateVerifySourceFilter() {
   if (previous && sources.includes(previous)) sel.value = previous;
 }
 
+function populateVerifyLevelFilter() {
+  // Mirror of populateManageLevelFilter, built from the Verify row set.
+  const sel = $('vfLevel');
+  if (!sel) return;
+  const prev = sel.value || RESTORE_VF_LEVEL; RESTORE_VF_LEVEL = '';
+  const byTok = new Map();
+  VERIFY_ROWS.forEach((r) => {
+    const tok = _levelTok(r);
+    if (tok && !byTok.has(tok)) byTok.set(tok, _levelNum(r));
+  });
+  const toks = [...byTok.keys()].sort((a, b) => byTok.get(b) - byTok.get(a));
+  sel.innerHTML = '<option value="">All</option>' + toks.map((t) => `<option value="${t}">Level ${t}</option>`).join('');
+  if (prev && byTok.has(prev)) sel.value = prev;
+}
+
 function getVerifyViewRows() {
   const query = ($('vfSearch')?.value || '').toLowerCase().trim();
   const source = ($('vfSource')?.value || '').trim();
+  const level = ($('vfLevel')?.value || '').trim();
+  const status = ($('vfStatus')?.value || 'live').trim();
   let rows = !query ? VERIFY_ROWS : VERIFY_ROWS.filter((r) => rowMatchesQuery(r, query));
   if (source) rows = rows.filter((r) => String(r.source_category || r.source_type || '').trim() === source);
+  if (level) rows = rows.filter((r) => _levelTok(r) === level);
+  // Default view is Live-only (336 of the current pending); admins can widen
+  // to expired or everything. Matches the active/expired semantics in applyQuickChips.
+  if (status !== 'all') {
+    rows = rows.filter((r) => {
+      const d = _daysLeft(r);
+      if (status === 'expired') return d != null && d < 0;
+      // live: no last-date (unknown) counts as live — same as the 'active' chip
+      return d == null || d >= 0;
+    });
+  }
   return sortRows(rows, ($('vfSort')?.value || 'upload'));
 }
 
@@ -2852,7 +2892,9 @@ function vfOrg(r) {
 function renderVerifyTable(rows) {
   const list = $('vfList');
   if (!rows.length) {
-    list.innerHTML = '<p class="muted">🎉 Nothing pending — every published vacancy has been verified.</p>';
+    list.innerHTML = VERIFY_ROWS.length
+      ? '<p class="muted">No rows match the current Level / Source / Status filters — widen them to see the rest.</p>'
+      : '<p class="muted">🎉 Nothing pending — every published vacancy has been verified.</p>';
     if ($('vfCheckAll')) $('vfCheckAll').checked = false;
     updateVerifyBulkBar();
     return;
