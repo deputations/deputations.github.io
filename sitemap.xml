@@ -8755,6 +8755,12 @@
     <priority>0.6</priority>
   </url>
   <url>
+    <loc>https://alldeputations.com/vacancy/AAFW-2026-L14-039/</loc>
+    <lastmod>2026-11-14</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.6</priority>
+  </url>
+  <url>
     <loc>https://alldeputations.com/vacancy/HA-2026-L5-016/</loc>
     <lastmod>2026-05-29</lastmod>
     <changefreq>weekly</changefreq>
@@ -10023,12 +10029,6 @@
   <url>
     <loc>https://alldeputations.com/vacancy/P-2026-LX-052/</loc>
     <lastmod>2026-10-28</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.6</priority>
-  </url>
-  <url>
-    <loc>https://alldeputations.com/vacancy/AAFW-2026-L14-039/</loc>
-    <lastmod>2026-11-14</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.6</priority>
   </url>
