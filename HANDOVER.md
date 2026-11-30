@@ -7552,3 +7552,27 @@ focus:          Home tour before the page; slow fade; "How this works" on-screen
 - Replay button: 200 ms ticker counts on-screen time to `BUTTON_LIFE`; `place()` lifts it above `.sw-footer` and any `[data-tour-keepclear]` (map zoom buttons) that is on screen *under* it, via `--dt-lift` (hides only if the lift is over half the screen).
 - Asset versions: tour `?v=8`, site-widgets.js `?v=35`, hero-wave.js `?v=4`, home-flourish.js `?v=3`.
 - Tests: `tests/test_tour_home_hold.py`. Held-page checks wait inside the page (`_shown`): Playwright polling starves on the busy Home page under `-n 3`.
+
+## session shq-2026-11-30-002
+```
+branch:   main
+focus:    Monitor hardening — stop closed cycles becoming Review drafts + purge the expired backlog
+```
+### inbound context read
+- Owner: Review queue full of 2024/2025/expired-2026 notices. "Check how they came — the monitor tab? Strengthen the monitor." Then "remove all such expired entries."
+- Two draft writers are deadline-blind by design: `supabase/functions/extract` (monitor/PDF/URL ingest) and `admin-ingest.js` `applyMergeImport` (the paste box that "Send to Review" monitor leads stage into). `submit` is public tips.
+
+### work done
+- **Expiry gate** added at BOTH draft-creation points (kept in sync per the repo rule):
+  - `extract/index.ts`: `isExpiredDeadline()` (parses reliably-ISO last_date strictly < today) drops closed-cycle candidates; response now reports `expired_dropped`.
+  - `admin-ingest.js`: same helper mirrored; `applyMergeImport` drops expired, returns `expiredDropped`; `summarizeIngest` + the extract-response consumer surface "dropped (deadline already passed)".
+  - `submit/index.ts`: public tips are NOT dropped (a human typed them) — they get a `⚠ deadline already passed at report time` reviewer note instead.
+  - Cache-bust admin-ingest.js `sb58 -> sb59`. Functions `extract`+`submit` deployed via `supabase functions deploy`.
+- **One-shot cleanup** `scripts/cleanup_expired_drafts.py` + `cleanup-expired-drafts.yml` (dry-run FIRST by default). Dry run → **202 drafts, 94 expired** (all last_date in 2026; 0 before 2026; 90 employment_news / 4 url). Two real runs: first DELETE 400'd (PostgREST DELETE needs `id=in.(…)` in the URL, not a body — no rows deleted), fixed, second run deleted **94/94, verified 108 drafts remain**.
+- Deleted rows are recoverable from `scripts/_cleanup/report.json` (full-row snapshots, committed + a 14-day Actions artifact) and Supabase PITR.
+
+### gotchas for next session
+- **PostgREST DELETE**: the filter goes in the query string (`/vacancies?select=id&id=in.(…)`); passing it as a JSON body 400s with "DELETE requires a WHERE clause".
+- **YAML workflow traps that bit this run**: a column-0 line inside a `run: |` block scalar (the multi-line `git commit -m`) is INVALID YAML → GitHub silently refuses to register the `workflow_dispatch` trigger, so `gh workflow run` 422s "does not have workflow_dispatch". And `scripts/` is gitignored, so persisting the report needs `git add -f`.
+- `supabase link` works non-interactively for deploy even when Docker is down; `supabase status` does not.
+- The owner's "2024/2025" impression was about the **notice cycle**, not the row's `created_at`/last_date — every expired row here is 2026-dated (a 2026 Employment News issue whose applications closed months later). The gate keys off last_date, not notification_date, so it's correct.
