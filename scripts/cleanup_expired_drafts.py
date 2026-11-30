@@ -125,7 +125,9 @@ ids = [r["id"] for r in expired]
 deleted = 0
 for i in range(0, len(ids), 100):
     chunk = ids[i : i + 100]
-    out = rest("/vacancies?select=id", method="DELETE", body=f"({','.join(chunk)})".encode())
+    # PostgREST: DELETE takes its filter in the query string, not a JSON body.
+    q = f"/vacancies?select=id&id=in.({','.join(chunk)})"
+    out = rest(q, method="DELETE")
     deleted += len(out)
     print(f"[cleanup] deleted {deleted}/{len(ids)}")
 
