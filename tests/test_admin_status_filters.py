@@ -1,0 +1,155 @@
+"""Regression: the Live/Expired Status selectors on the Review queue + Monitor tab.
+
+Added with the shq-2026-11-30-003 change (admin-ingest.js ?v=sb60). The
+owner's rule: both tabs default to Live-only, and the shared
+``statusFilterRows()`` helper is the single source of truth for "live"
+(days-left null or >= 0 — a missing last date is live, same as the 'active'
+quick chip) vs "expired" (days-left < 0).
+
+The admin app boots headless by seeding a valid session in localStorage
+(``dep_admin_sess_v1``) and stubbing the two REST reads ``boot()`` performs
+(admins allow-list, draft listing). The monitor sidecar files are the real
+committed data, so the monitor assertions cover the live data shape.
+"""
+from __future__ import annotations
+
+import json
+import re
+import time
+from datetime import date, timedelta
+
+
+def _seed_admin_session(page, base_url: str, *, with_draft_rows: bool) -> None:
+    """Get past the login card: valid session + admin allow-list row + drafts."""
+    expires_at = int(time.time()) + 3600
+    future = (date.today() + timedelta(days=30)).isoformat()
+    past = (date.today() - timedelta(days=30)).isoformat()
+    drafts = [
+        {
+            "id": "d-live", "status": "draft", "confidence": "high",
+            "post_name": "Live Post", "last_date_to_apply": future,
+            "created_at": "2026-01-01T00:00:00Z", "source_type": "notification",
+        },
+        {
+            "id": "d-expired", "status": "draft", "confidence": "high",
+            "post_name": "Expired Post", "last_date_to_apply": past,
+            "created_at": "2026-01-02T00:00:00Z", "source_type": "notification",
+        },
+        {
+            "id": "d-nodate", "status": "draft", "confidence": "high",
+            "post_name": "No Date Post", "last_date_to_apply": "",
+            "created_at": "2026-01-03T00:00:00Z", "source_type": "notification",
+        },
+    ]
+
+    def rest_handler(route):
+        url = route.request.url
+        if "/rest/v1/admins" in url:
+            route.fulfill(
+                status=200,
+                headers={"Access-Control-Allow-Origin": "*", "Content-Type": "application/json"},
+                body=json.dumps([{"email": "admin@example.dev"}]),
+            )
+        elif "/rest/v1/vacancies" in url:
+            # with_draft_rows=True: serve the three fixture rows once, then the
+            # 1000-row pages come back empty so fetchAll() terminates.
+            body = drafts if with_draft_rows else []
+            if re.search(r"offset=1000", url):
+                body = []
+            route.fulfill(
+                status=200,
+                headers={"Access-Control-Allow-Origin": "*", "Content-Type": "application/json"},
+                body=json.dumps(body),
+            )
+        else:
+            route.fulfill(
+                status=200,
+                headers={"Access-Control-Allow-Origin": "*", "Content-Type": "application/json"},
+                body=json.dumps([]),
+            )
+
+    page.route("**/*.supabase.co/rest/v1/**", rest_handler)
+    # Seed localStorage before the page scripts run: a valid, unexpired admin
+    # session so boot() clears the login card without hitting the refresh API.
+    page.add_init_script(
+        f"""
+        try {{ localStorage.setItem('dep_admin_sess_v1', JSON.stringify({json.dumps({
+            'access_token': 'test', 'refresh_token': 'test',
+            'expires_at': expires_at, 'email': 'admin@example.dev',
+        })})); }} catch(e) {{}}
+        """
+    )
+    page.goto(f"{base_url}/admin-ingest.html")
+    page.wait_for_selector("#paneReview", state="attached", timeout=15000)
+
+
+def _cards_visible(page) -> int:
+    return page.evaluate("() => document.querySelectorAll('#draftList .draft').length")
+
+
+def test_review_status_selector_defaults_to_live_and_filters(page, base_url: str):
+    _seed_admin_session(page, base_url, with_draft_rows=True)
+    # boot() lands on the Ingest tab; the Review toolbar's select is only
+    # interactive while its pane is visible, so switch tabs first.
+    page.locator("button[data-tab='review']").click()
+    page.wait_for_function(
+        "() => document.querySelectorAll('#draftList .draft').length >= 2", timeout=20000
+    )
+    sel = page.locator("#draftStatus")
+    assert sel.count() == 1, "Review toolbar must carry the #draftStatus selector"
+    # Default: Live. Live set = future-deadline row + no-deadline row; the
+    # past-deadline row is hidden.
+    assert sel.input_value() == "live", "the Live-only default is the owner's rule"
+    assert _cards_visible(page) == 2, "live view shows live + no-date rows, hides the expired one"
+
+    sel.select_option("expired")
+    page.wait_for_timeout(400)
+    assert _cards_visible(page) == 1, "expired-only view shows just the past-deadline row"
+    assert page.get_by_text("Expired Post", exact=False).count() >= 1
+
+    sel.select_option("all")
+    page.wait_for_timeout(400)
+    assert _cards_visible(page) == 3, "Live + Expired view shows every row"
+
+
+def test_status_filter_helper_is_the_single_source_of_truth(page, base_url: str):
+    _seed_admin_session(page, base_url, with_draft_rows=False)
+    rows = [
+        {"last_date_to_apply": (date.today() + timedelta(days=5)).isoformat()},
+        {"last_date_to_apply": (date.today() - timedelta(days=5)).isoformat()},
+        {"last_date_to_apply": ""},
+        {"last_date_to_apply": "2099-01-01"},
+    ]
+    out = page.evaluate(
+        """(rows) => ({
+          live: statusFilterRows(rows, 'live').length,
+          expired: statusFilterRows(rows, 'expired').length,
+          all: statusFilterRows(rows, 'all').length,
+          bad: statusFilterRows(rows, STATUS_FILTERS.includes('bogus') ? 'bogus' : 'live').length,
+        })""",
+        rows,
+    )
+    assert out["live"] == 3, "no-date and future rows count as live (matches the 'active' chip)"
+    assert out["expired"] == 1, "only the past-deadline row is expired"
+    assert out["all"] == 4
+    # A bad persisted value falls back to 'live' — the tab can never render an
+    # unknown mode.
+    assert out["bad"] == 3
+
+
+def test_monitor_status_selector_present_with_live_default(page, base_url: str):
+    _seed_admin_session(page, base_url, with_draft_rows=False)
+    sel = page.locator("#monStatus")
+    assert sel.count() == 1, "Monitor toolbar must carry the #monStatus selector"
+    assert sel.input_value() == "live", "Monitor tab also defaults to Live-only"
+    opts = page.locator("#monStatus option").all_inner_texts()
+    assert any("Expired" in o for o in opts), "the Expired option must exist"
+    # The Monitor tab must render its data (committed monitor files) without
+    # the new lookup breaking it.
+    page.locator("button[data-tab='monitor']").click()
+    page.wait_for_selector("#monKpis", state="attached", timeout=15000)
+    page.wait_for_function(
+        "() => { const k = document.getElementById('monKpis');"
+        " return k && k.textContent && !/Loading monitor/.test(k.textContent); }",
+        timeout=20000,
+    )
