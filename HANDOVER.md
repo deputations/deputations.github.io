@@ -7576,3 +7576,48 @@ focus:    Monitor hardening — stop closed cycles becoming Review drafts + purg
 - **YAML workflow traps that bit this run**: a column-0 line inside a `run: |` block scalar (the multi-line `git commit -m`) is INVALID YAML → GitHub silently refuses to register the `workflow_dispatch` trigger, so `gh workflow run` 422s "does not have workflow_dispatch". And `scripts/` is gitignored, so persisting the report needs `git add -f`.
 - `supabase link` works non-interactively for deploy even when Docker is down; `supabase status` does not.
 - The owner's "2024/2025" impression was about the **notice cycle**, not the row's `created_at`/last_date — every expired row here is 2026-dated (a 2026 Employment News issue whose applications closed months later). The gate keys off last_date, not notification_date, so it's correct.
+
+## session shq-2026-11-30-003
+```
+branch:   main
+focus:    Live/Expired status filter on Review queue + Monitor tab (default Live-only)
+```
+### inbound context read
+- Owner: "Give me an option to filter by Live/Expired in both tabs (Review queue + Monitor tab)
+  and display only live vacancies by default."
+- Data finding: monitor's own files carry NO deadlines (leads.json: 500/500 empty
+  last_date_to_apply; confirmed_list rows have only first_seen). Deadlines exist
+  only in the vacancies table — so Monitor tagging = reverse link lookup.
+
+### work done
+- admin-ingest.js: shared STATUS_FILTERS + statusFilterRows() helper
+  (live = days-left null or >= 0, no last date = live, same as the 'active' chip;
+  expired = days-left < 0).
+- Review tab: #draftStatus selector (Live default / Live + Expired / Expired only),
+  wired into applyDraftFilters, persisted via saveUI (draftStatus), empty-state
+  message now status-aware.
+- Monitor tab: #monStatus selector (Live default) + LIVE/EXPIRED/live? chips on the
+  deputation rows. Row status comes from MON_STATE.linkDeadlines — a background
+  Supabase lookup (approved+draft rows, official_notification_link → last_date_to_apply,
+  keyed on normalised URL, cached + in-flight guard, repaints the monitor when it
+  lands while visible). Unmapped links default to Live so fresh notices are never
+  hidden. "N expired link(s) hidden" hint + Status-aware empty states. Sort
+  repaint honours the filter (showRows).
+- cache-bust admin-ingest.js ?v=sb59 -> sb60.
+- Also in this session: FIXED A DEPLOYED-BREAKING BUG — the earlier expiry-gate
+  edit to extract/index.ts left `const keyed` declared TWICE (the gate was
+  inserted above the original line, not replacing it) → the extract function as
+  deployed this morning would throw on every call. Removed the stray
+  `const keyed = rows.map(...)` (kept the liveRows one), redeployed extract.
+
+### gotchas for next session
+- `status=in.(approved,draft)` in the monitor lookup: draft rows' deadlines are
+  the real ones too (a link already in the Review queue with a past date IS
+  expired). Do not narrow the lookup to approved-only.
+- The monitor lookup is an enhancement: any failure keeps linkDeadlines=null and
+  every row renders 'live?' (filter hides nothing) — never let it 404 the tab.
+- fetchAll() appends &limit=1000&offset=N itself: the base query must NOT carry
+  limit/offset.
+- If the monitor sidecar starts recording deadlines (leads.json last_date_to_apply),
+  switch loadMonLinkDeadlines() to read those first — it is a drop-in since both
+  paths feed the same MON_STATE.linkDeadlines map.

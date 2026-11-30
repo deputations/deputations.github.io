@@ -834,11 +834,12 @@ Deno.serve(async (req) => {
       }
       return true;
     });
-    const keyed = liveRows.map((r) => ({ r, ...keysOf(r) }));
     // Exact key match -> auto-merge (update draft in place, or queue an update
     // for an approved/live row). Loose match (same org|post|city|level, other
     // date) -> a possible-duplicate suggestion. No match -> insert as draft.
-    const keyed = rows.map((r) => ({ r, ...keysOf(r) }));
+    // Built from the expiry-gated liveRows (defined above), not the raw `rows`,
+    // so closed cycles stay out of the dedupe/merge set too.
+    const keyed = liveRows.map((r) => ({ r, ...keysOf(r) }));
     const lookupKeys = [...new Set(keyed.flatMap((k) => [k.matchKey, k.emptyKey]).filter(Boolean))];
 
     const selCols = ["id", "status", "dedup_key", "match_key", "source_type",

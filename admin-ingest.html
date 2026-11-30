@@ -297,6 +297,13 @@
             <label class="muted" style="display:flex;gap:4px;align-items:center;font-size:13px">Level:
               <select id="draftLevel" style="width:auto"><option value="">All</option></select>
             </label>
+            <label class="muted" style="display:flex;gap:4px;align-items:center;font-size:13px">Status:
+              <select id="draftStatus" style="width:auto">
+                <option value="live">Live (default)</option>
+                <option value="all">Live + Expired</option>
+                <option value="expired">Expired only</option>
+              </select>
+            </label>
             <label class="muted" style="display:flex;gap:4px;align-items:center;font-size:13px">Source:
               <select id="draftSource" style="width:auto"><option value="">All</option></select>
             </label>
@@ -548,6 +555,13 @@
           <h2 style="margin:0">📡 Deputation Source Monitor <span id="monLastRun" class="muted"></span></h2>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <button id="monSendReview" title="Send monitor-detected candidate links into the Ingest paste box as low-confidence drafts. The monitor never auto-publishes - you review, then Approve to publish." class="good">→ Send candidates to Review</button>
+            <label class="muted" style="display:flex;gap:4px;align-items:center;font-size:13px" title="Hide or show expired monitor links. The monitor's own data carries no deadlines, so rows are tagged Live/Expired by matching their notice link against the site's vacancy records (last date to apply). Links with no match yet default to Live so new notices are never hidden.">Status:
+              <select id="monStatus" style="width:auto">
+                <option value="live">Live (default)</option>
+                <option value="all">Live + Expired</option>
+                <option value="expired">Expired only</option>
+              </select>
+            </label>
             <button id="monTierToggle" title="Show only T0 daily sources in the tables">Tier: all</button>
             <button id="monRefresh" class="primary">↻ Refresh</button>
           </div>
@@ -626,6 +640,6 @@
   <script src="config.js?v=sb8"></script>
   <script src="enrich.js?v=elig-20261018-lines"></script>
   <script src="shared/vacancy-utils.js?v=elig-20261018-lines"></script>
-  <script src="admin-ingest.js?v=sb59"></script>
+  <script src="admin-ingest.js?v=sb60"></script>
 </body>
 </html>

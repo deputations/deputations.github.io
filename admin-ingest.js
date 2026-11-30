@@ -1187,6 +1187,11 @@ function wireApp() {
   if ($('draftSort')) $('draftSort').onchange = () => { DRAFT_SORT = $('draftSort').value; saveUI({ draftSort: DRAFT_SORT }); DRAFT_PAGE = 1; renderDrafts(); };
   if ($('draftLevel')) $('draftLevel').onchange = () => { saveUI({ draftLevel: $('draftLevel').value }); DRAFT_PAGE = 1; renderDrafts(); };
   if ($('draftSource')) $('draftSource').onchange = () => { saveUI({ draftSource: $('draftSource').value }); DRAFT_PAGE = 1; renderDrafts(); };
+  // Status (Live / Expired) — default 'live'; a bad persisted value falls back to live.
+  if ($('draftStatus')) {
+    $('draftStatus').value = STATUS_FILTERS.includes(ui.draftStatus) ? ui.draftStatus : 'live';
+    $('draftStatus').onchange = () => { saveUI({ draftStatus: $('draftStatus').value }); DRAFT_PAGE = 1; renderDrafts(); };
+  }
   let _draftFilterTimer = null;
   if ($('draftSearch')) $('draftSearch').oninput = () => { clearTimeout(_draftFilterTimer); _draftFilterTimer = setTimeout(() => { saveUI({ draftSearch: $('draftSearch').value }); DRAFT_PAGE = 1; renderDrafts(); }, 200); };
 
@@ -1629,6 +1634,21 @@ function rowMatchesQuery(r, q) {
 
 const _daysLeft = (r) => (window.DepUtils ? DepUtils.getDaysUntilDate(r.last_date_to_apply) : null);
 
+/* Live / Expired status selectors (Review #draftStatus, Monitor #monStatus,
+ * Verify #vfStatus — same semantics everywhere). 'live' = last date is today
+ * or future, or there is no last date at all (unknown = live, matching the
+ * 'active' quick chip); 'expired' = last date strictly in the past; 'all' =
+ * no status filter. */
+const STATUS_FILTERS = ['live', 'all', 'expired'];
+function statusFilterRows(rows, mode) {
+  if (mode === 'all') return rows;
+  return rows.filter((r) => {
+    const d = _daysLeft(r);
+    if (mode === 'expired') return d != null && d < 0;
+    return d == null || d >= 0;
+  });
+}
+
 // The full Review filter chain (search + level + source + quick chips) — used
 // by renderDrafts and by dropFromQueue's pager refresh.
 function applyDraftFilters(rows) {
@@ -1650,6 +1670,11 @@ function applyDraftFilters(rows) {
     if (DRAFT_QUICK.has('closing')) filtered = filtered.filter((r) => { const d = _daysLeft(r); return d != null && d >= 0 && d <= 7; });
     if (DRAFT_QUICK.has('expired')) filtered = filtered.filter((r) => { const d = _daysLeft(r); return d != null && d < 0; });
   }
+  // Status selector (Review tab): 'live' by default. Independent of the quick
+  // chips above — a row with no last date passes 'live' here, as it does for
+  // the 'active' chip, so the two stay consistent.
+  const st = ($('draftStatus')?.value || 'live');
+  filtered = statusFilterRows(filtered, STATUS_FILTERS.includes(st) ? st : 'live');
   return filtered;
 }
 
@@ -1659,12 +1684,14 @@ function renderDrafts() {
   const q = ($('draftSearch') && $('draftSearch').value || '').trim();
   const lvl = ($('draftLevel') && $('draftLevel').value || '').trim();
   const src = ($('draftSource') && $('draftSource').value || '').trim();
+  const status = ($('draftStatus') && $('draftStatus').value || 'live');
   const rows = sortRows(applyDraftFilters(DRAFT_ROWS), DRAFT_SORT);
   const list = $('draftList');
   const pager = $('draftPager');
   updateFilteredBar(rows.length);
   if (!rows.length) {
-    list.innerHTML = `<p class="muted">${(q || src || lvl || DRAFT_QUICK.size) ? 'No drafts match the current filters.' : 'No drafts awaiting review. 🎉'}</p>`;
+    const filtering = q || src || lvl || DRAFT_QUICK.size || status !== 'all';
+    list.innerHTML = `<p class="muted">${filtering ? 'No drafts match the current filters — widen the Status / Level / Source / chips to see the rest.' : 'No drafts awaiting review. 🎉'}</p>`;
     if (pager) pager.innerHTML = '';
     return;
   }
@@ -2881,16 +2908,9 @@ function getVerifyViewRows() {
   let rows = !query ? VERIFY_ROWS : VERIFY_ROWS.filter((r) => rowMatchesQuery(r, query));
   if (source) rows = rows.filter((r) => String(r.source_category || r.source_type || '').trim() === source);
   if (level) rows = rows.filter((r) => _levelTok(r) === level);
-  // Default view is Live-only (336 of the current pending); admins can widen
-  // to expired or everything. Matches the active/expired semantics in applyQuickChips.
-  if (status !== 'all') {
-    rows = rows.filter((r) => {
-      const d = _daysLeft(r);
-      if (status === 'expired') return d != null && d < 0;
-      // live: no last-date (unknown) counts as live — same as the 'active' chip
-      return d == null || d >= 0;
-    });
-  }
+  // Default view is Live-only; admins can widen to expired or everything.
+  // Matches the active/expired semantics in applyQuickChips (no last date = live).
+  rows = statusFilterRows(rows, STATUS_FILTERS.includes(status) ? status : 'live');
   return sortRows(rows, ($('vfSort')?.value || 'upload'));
 }
 
@@ -3658,7 +3678,7 @@ function updateCard(u) {
    data/monitor/events.json (new notices + same-URL revisions) written by the
    monitor on each pass. The dashboard is a viewer only — it never mutates.
    -------------------------------------------------------------------------- */
-let MON_STATE = { tier: 'all' };
+let MON_STATE = { tier: 'all', monStatus: 'live', linkDeadlines: null };
 
 /* ------------------------------------------------------------------ */
 /* Candidate-extraction picker (Monitor tab).                          */
@@ -3805,11 +3825,52 @@ const monRel = (ts) => {
   return Math.floor(h / 24) + 'd ago';
 };
 
+// Reverse link → last_date_to_apply lookup, so the monitor's deputation rows
+// can be tagged Live/Expired by the site records (the monitor data itself has
+// no deadlines). Rows with a KNOWN deadline are keyed by their normalised
+// notice link; rows with none (fresh notices not yet in records) stay "live?"
+// and are never hidden by the Live default. Loaded once, cached on MON_STATE;
+// runs in the background so the monitor paints immediately and the Status
+// chips fill in when the lookup lands (a repaint is triggered below).
+async function loadMonLinkDeadlines() {
+  if (MON_STATE.linkDeadlines || MON_STATE._dlLoading) return;   // cached / in flight — no recursion
+  MON_STATE._dlLoading = true;
+  try {
+    // fetchAll pages 1000 at a time (it appends &limit/offset itself), so the
+    // base query must NOT carry limit/offset. We only need the two columns —
+    // every row that has a deadline AND a notice link, whether it is live
+    // (approved) or still in the Review queue (draft); a draft's deadline is
+    // still the real one. Client-side the map keeps only non-empty pairs, so
+    // a row with a link but no deadline contributes nothing (its monitor rows
+    // stay 'live?').
+    const rows = await fetchAll('vacancies?select=official_notification_link,last_date_to_apply&status=in.(approved,draft)&order=id.asc');
+    const map = {};
+    rows.forEach((r) => {
+      const u = String(r.official_notification_link || '').trim();
+      const ld = String(r.last_date_to_apply || '').trim();
+      if (!u || !ld) return;
+      map[u.toLowerCase()] = ld;
+    });
+    MON_STATE.linkDeadlines = map;
+    // Now that deadlines are known, repaint the monitor IF the user is looking
+    // at it — chips switch from 'live?' to LIVE/EXPIRED and the Status filter
+    // becomes functional. loadMonitor() early-returns here (cached), so no loop.
+    if ($('paneMonitor') && !$('paneMonitor').classList.contains('hidden')) loadMonitor();
+  } catch (e) {
+    // Enhancement, not a gate: on failure keep linkDeadlines=null so every
+    // row stays 'live?' and the filter hides nothing (safe default).
+    console.warn('[monStatus] link-deadline lookup failed — rows show as undated:', e.message);
+  } finally {
+    MON_STATE._dlLoading = false;
+  }
+}
+
 async function loadMonitor() {
   const kpis = $('monKpis');
   if (!kpis) return;
   kpis.innerHTML = '<p class="muted">Loading monitor…</p>';
   const [status, events, cfg, leads] = await Promise.all([monFetch('status.json'), monFetch('events.json'), monFetch('config.json'), monFetch('leads.json')]);
+  loadMonLinkDeadlines();   // non-blocking background load; re-renders on arrival
 
   if (!status) {
     kpis.innerHTML = '';
@@ -3873,6 +3934,18 @@ async function loadMonitor() {
     return first.length > 80 ? first.slice(0, 77) + '...' : first || '—';
   };
   if (depList) {
+    // STATUS filter (#monStatus): the monitor's own data carries no deadlines,
+    // so rows are tagged Live/Expired by MON_STATE.linkDeadlines — a reverse
+    // lookup (notice link → last_date_to_apply) fetched from Supabase in
+    // loadMonitor(). Links with no match yet default to Live, so a fresh pass
+    // never hides its newest notices.
+    const monStatus = STATUS_FILTERS.includes(MON_STATE.monStatus) ? MON_STATE.monStatus : 'live';
+    const rowStatusOf = (r) => {
+      const dl = MON_STATE.linkDeadlines && MON_STATE.linkDeadlines[fixupPushUrl(r.url || '').toLowerCase()];
+      const d = _daysLeft({ last_date_to_apply: dl });
+      if (d == null) return 'live';   // no known deadline → treated as live (never hidden)
+      return d < 0 ? 'expired' : 'live';
+    };
     const confAll = (dep.confirmed || 0);
     const alreadyAdded = (dep.already_added || 0);
     const newCount = (dep.new_confirmed != null) ? dep.new_confirmed : confAll;
@@ -3891,6 +3964,10 @@ async function loadMonitor() {
     // stay here for retry.
     const newRows = (dep.confirmed_list || []).filter((r) => r && r.url && !r.already_added && !r.in_queue && !r.dup_of && !isDismissed(r));
     const queueRows = (dep.in_queue_list || (dep.confirmed_list || [])).filter((r) => r && r.in_queue);
+    const hiddenExpired = newRows.filter((r) => rowStatusOf(r) === 'expired').length;
+    const showRows = monStatus === 'expired' ? newRows.filter((r) => rowStatusOf(r) === 'expired')
+      : monStatus === 'live' ? newRows.filter((r) => rowStatusOf(r) === 'live')
+      : newRows;
     const dupRows = (dep.confirmed_list || []).filter((r) => r && r.already_added);
     const fmtSeen = (t) => {
       if (!t) return '';
@@ -3911,7 +3988,19 @@ async function loadMonitor() {
         return 0;
       });
     };
-    const tableFor = (rows, selectable) => {
+    // statusChip: show LIVE / EXPIRED / ? per row so the Status selector has
+    // visible teeth. '?' = the link has no deadline mapped yet (defaults to Live
+    // in the filter, so it is never hidden).
+    const statusChip = (r) => {
+      const st = rowStatusOf(r);
+      const dl = (MON_STATE.linkDeadlines || {})[fixupPushUrl(r.url || '').toLowerCase()];
+      if (st === 'live' && !dl) return '<span class="chip" style="font-size:10px;padding:1px 6px" title="No deadline mapped yet — treated as live">live?</span>';
+      const title = st === 'expired' ? `Last date to apply ${dl} — already passed` : `Last date to apply ${dl}`;
+      return st === 'expired'
+        ? `<span class="chip" style="font-size:10px;padding:1px 6px;color:#ff8a8a" title="${escapeHtml(title)}">EXPIRED</span>`
+        : `<span class="chip" style="font-size:10px;padding:1px 6px;color:var(--good,#37c46b)" title="${escapeHtml(title)}">LIVE</span>`;
+    };
+    const tableFor = (rows, selectable, withStatus) => {
       const data = sortedRows(rows);
       const th = (label, col) => {
         const arrow = sortState.col === col ? (sortState.dir === 'asc' ? ' ▲' : ' ▼') : '';
@@ -3931,19 +4020,25 @@ async function loadMonitor() {
         const dismiss = selectable
           ? ` <button class="depDismiss" data-url="${escapeHtml(fixupPushUrl(r.url))}" style="border:0;background:none;color:var(--muted,#8b93a7);cursor:pointer;font-size:11px;padding:0 4px" title="Dismiss - treat as irrelevant or duplicate; it will not be shown again nor pushed to the web app">✕ dismiss</button>`
           : '';
+        const statusCell = withStatus ? `<td style="padding:5px 8px;font-size:12px;white-space:nowrap">${statusChip(r)}</td>` : '';
         return `<tr style="border-bottom:1px solid var(--border,#2a2f3a)">${box}
           <td style="padding:5px 8px;font-size:12px;color:var(--muted);text-align:right;width:28px">${n ?? '—'}</td>
           <td style="padding:5px 8px;font-size:13px;max-width:220px;word-break:break-word">${escapeHtml(orgOf(r))}</td>
           <td style="padding:5px 8px;font-size:13px"><a href="${escapeHtml(r.url)}" target="_blank" rel="noopener">${escapeHtml(r.url)}</a>${dupBadge}${r.snip ? `<br><span class="muted" style="font-size:11px">${escapeHtml(r.snip.slice(0, 90))}</span>` : ''}</td>
-          <td style="padding:5px 8px;font-size:12px;color:var(--muted);white-space:nowrap">${fmtSeen(r.first_seen) || '—'}${dismiss}</td></tr>`;
+          <td style="padding:5px 8px;font-size:12px;color:var(--muted);white-space:nowrap">${fmtSeen(r.first_seen) || '—'}${dismiss}</td>
+          ${statusCell}</tr>`;
       };
       if (!data.length) return '<p class="muted" style="margin:6px 0">None.</p>';
       return `<table style="width:100%;border-collapse:collapse;font-size:13px">
-        <thead><tr>${selectable ? '<th style="width:22px"></th>' : ''}${th('#', '_idx')}${th('Organisation', 'org')}${th('Notice / revision link', 'url')}${th('Appeared', 'seen')}</tr></thead>
+        <thead><tr>${selectable ? '<th style="width:22px"></th>' : ''}${th('#', '_idx')}${th('Organisation', 'org')}${th('Notice / revision link', 'url')}${th('Appeared', 'seen')}${withStatus ? '<th style="padding:6px 8px;border-bottom:1px solid var(--border,#2a2f3a);white-space:nowrap;font-size:12px;color:var(--muted)">Status</th>' : ''}</tr></thead>
         <tbody>${data.map((r, i) => tr(r, selectable ? i + 1 : null)).join('')}</tbody></table>`;
     };
+    const hiddenNote = (monStatus !== 'expired' && hiddenExpired > 0)
+      ? `<div style="font-size:11px;margin:0 0 6px;color:var(--muted,#8b93a7)">⏳ ${hiddenExpired} expired link(s) hidden by the Status filter — set Status to “Live + Expired” or “Expired only” to see them.</div>`
+      : '';
     let body = '';
-    if (newRows.length) {
+    if (showRows.length) {
+      body += hiddenNote;
       body += `<div style="font-size:12px;margin:0 0 6px;color:var(--muted)">${newCount} NEW deputation link(s) not yet in the site records — tick one or more, then send them to the web app's review queue:</div>`;
       body += `<div style="display:flex;align-items:center;gap:12px;margin:2px 0 8px;flex-wrap:wrap">
         <label style="display:flex;gap:6px;align-items:center;cursor:pointer;font-size:12px">
@@ -3951,7 +4046,11 @@ async function loadMonitor() {
         <button id="monDepPush" class="primary" style="font-size:12px;padding:5px 12px;border-radius:6px;border:0;cursor:pointer;background:var(--good,#37c46b);color:#04221a;font-weight:600">Send selected to web app</button>
         <span id="monDepPushNote" class="muted" style="font-size:11px"></span>
       </div>`;
-      body += `<div id="monDepList" style="overflow:auto;max-height:420px;border:1px solid var(--border,#2a2f3a);border-radius:6px">${tableFor(newRows, true)}</div>`;
+      body += `<div id="monDepList" style="overflow:auto;max-height:420px;border:1px solid var(--border,#2a2f3a);border-radius:6px">${tableFor(showRows, true, true)}</div>`;
+    } else if (newRows.length && monStatus === 'expired' && !hiddenExpired) {
+      body += '<p class="muted" style="margin:0 0 6px">No expired deputation links — all un-pushed links are still live.</p>';
+    } else if (newRows.length && monStatus === 'live') {
+      body += '<p class="muted" style="margin:0 0 6px">All un-pushed links are expired — set Status to “Live + Expired” to see and dismiss them.</p>';
     } else if (newCount > 0) {
       body += `<p class="muted" style="margin:0 0 6px">${newCount} new deputation links exist but the list is truncated in this dashboard data — refresh after the next pass.</p>`;
     } else {
@@ -3972,7 +4071,7 @@ async function loadMonitor() {
     // sortable headers; the selectable one is the main #monDepList table)
     const repaintAll = () => {
       const m = depList.querySelector('#monDepList');
-      if (m) m.innerHTML = tableFor(newRows, true);
+      if (m) m.innerHTML = showRows.length ? tableFor(showRows, true, true) : '<p class="muted" style="margin:6px 0">None match the current Status filter.</p>';
       const q = depList.querySelector('#monDepQueueList');
       if (q) q.innerHTML = tableFor(queueRows, false);
       const du = depList.querySelector('#monDupList');
@@ -4152,6 +4251,19 @@ async function monImportLeads() {
 function wireMonitor() {
   if ($('monSendReview')) $('monSendReview').onclick = monImportLeads;
   if ($('monRefresh')) $('monRefresh').onclick = loadMonitor;
+  // Status filter: default 'live' hides expired monitor links. A bad persisted
+  // value falls back to live so the tab never renders an unknown mode.
+  const monSt = $('monStatus');
+  if (monSt) {
+    const uiMon = loadUI();
+    monSt.value = STATUS_FILTERS.includes(uiMon.monStatus) ? uiMon.monStatus : 'live';
+    MON_STATE.monStatus = monSt.value;
+    monSt.onchange = () => {
+      MON_STATE.monStatus = monSt.value;
+      saveUI({ monStatus: monSt.value });
+      loadMonitor();
+    };
+  }
   if ($('monTierToggle')) $('monTierToggle').onclick = (e) => {
     MON_STATE.tier = MON_STATE.tier === 'all' ? 'T0' : 'all';
     e.target.textContent = 'Tier: ' + MON_STATE.tier;
