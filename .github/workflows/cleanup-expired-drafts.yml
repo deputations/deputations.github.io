@@ -52,15 +52,26 @@ jobs:
         run: python scripts/cleanup_expired_drafts.py
       - name: Persist the report
         run: |
+          # scripts/ is gitignored, so a plain `git add` would refuse the report;
+          # force-add it so the owner can read the full expired-row export in the
+          # Actions "commits" diff (and it also becomes a durable audit record).
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add scripts/_cleanup/report.json
+          git add -f scripts/_cleanup/report.json
           if git diff --cached --quiet; then
             echo "Report unchanged — nothing to commit."
           else
-            git commit -m "cleanup: expired-draft report ($CLEANUP_DRAFTS_DRY_RUN dry-run)
-Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>"
+            git commit -m "$(printf 'cleanup: expired-draft report (%s dry-run)\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>' "$CLEANUP_DRAFTS_DRY_RUN")"
+            git pull --rebase origin main || true
             git push
           fi
+        env:
+          CLEANUP_DRAFTS_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+      - name: Upload report as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: expired-draft-report
+          path: scripts/_cleanup/report.json
+          retention-days: 14
         env:
           CLEANUP_DRAFTS_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
