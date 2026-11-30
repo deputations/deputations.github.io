@@ -1,6 +1,6 @@
 {
  "run_date": "2026-11-30",
- "dry_run": true,
+ "dry_run": false,
  "draft_total": 202,
  "expired_count": 94,
  "expired_by_source_type": {
