@@ -318,7 +318,7 @@
               <select id="draftSort" style="width:auto"></select>
             </label>
             <button id="approveAllBtn" class="good" title="Approve & publish EVERY draft in the whole queue whose confidence matches the High/Med/Low boxes above — NOT the row checkboxes. Use ✓ Approve checked for selected rows.">✓ Approve all High/Med/Low…</button>
-            <button id="rejectAllBtn" class="bad" title="Delete every draft in the queue">🗑 Reject all</button>
+            <button id="rejectAllBtn" class="bad" title="Reject every draft in the entire queue, including drafts hidden by filters">🗑 Reject all</button>
             <button id="enrichAllBtn" title="Find the official notification PDF for every draft and fill blanks">🔎 Find official PDFs (all)</button>
             <button id="refreshBtn">↻ Refresh</button>
           </div>
@@ -333,7 +333,7 @@
           <button type="button" data-q="incomplete">&lt;60% complete</button>
           <button type="button" data-q="active" title="Hide rows already past their last date (rows with no date stay visible)">active</button>
           <button type="button" data-q="closing">closing ≤7d</button>
-          <button type="button" data-q="expired">expired</button>
+          <button type="button" data-q="expired" title="Show only vacancies with a confirmed past deadline; switches Status to Expired only if needed">expired</button>
         </div>
         <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:4px 0">
           <label class="muted" style="display:flex;gap:5px;align-items:center;font-size:13px">
@@ -345,8 +345,8 @@
             <button id="bulkRejectBtn" class="bad">🗑 Reject checked</button>
           </div>
           <div id="draftFilteredBar" style="display:none;align-items:center;gap:8px">
-            <button id="filtApproveBtn" class="good" title="Approve &amp; publish every draft matching the current search / filter chips — all pages, not just this one">✓ Approve filtered</button>
-            <button id="filtRejectBtn" class="bad" title="Reject every draft matching the current search / filter chips — all pages; undoable">🗑 Reject filtered</button>
+            <button id="filtApproveBtn" class="good" title="Approve &amp; publish every draft matching the current filters, including Status — all pages, not just this one">✓ Approve filtered</button>
+            <button id="filtRejectBtn" class="bad" title="Reject every draft matching the current filters, including Status — all pages; undoable">🗑 Reject filtered</button>
           </div>
         </div>
         <div id="draftPager" class="pager"></div>
@@ -643,6 +643,6 @@
   <script src="config.js?v=sb8"></script>
   <script src="enrich.js?v=elig-20261018-lines"></script>
   <script src="shared/vacancy-utils.js?v=elig-20261018-lines"></script>
-  <script src="admin-ingest.js?v=sb62"></script>
+  <script src="admin-ingest.js?v=sb63"></script>
 </body>
 </html>
