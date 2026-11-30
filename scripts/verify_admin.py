@@ -77,7 +77,7 @@ def live(i):
 
 DRAFTS = [draft(i) for i in range(1, 61)]
 MANAGE = [live(i) for i in range(1, 61)]
-STATE = {"draft_401_done": False, "patches": []}
+STATE = {"draft_401_done": False, "patches": [], "accept_dialogs": True}
 
 
 def page_slice(rows, url):
@@ -112,13 +112,18 @@ def apply_bulk_patch(url, body):
     Without this the queue count never moves and the post-reject "(50)" wait
     hangs: the page re-reads the count straight after the PATCH.
     """
-    if "status" not in body or "rejected" not in body:
+    status = json.loads(body).get("status")
+    if status not in ("rejected", "draft"):
         return
     m = re.search(r"id=in\.\(([^)]*)\)", url)
     if not m:
         return
     ids = {int(x) for x in m.group(1).split(",") if x.strip().isdigit()}
-    DRAFTS[:] = [d for d in DRAFTS if d["id"] not in ids]
+    if status == "rejected":
+        DRAFTS[:] = [d for d in DRAFTS if d["id"] not in ids]
+    else:  # Undo restores the exact fixture rows.
+        DRAFTS[:] = sorted([d for d in DRAFTS if d["id"] not in ids] +
+                           [draft(i) for i in ids], key=lambda d: d["id"])
 
 
 def sb_handler(route):
@@ -199,7 +204,7 @@ def main():
         browser = pw.chromium.launch(executable_path=os.getenv("TEST_CHROMIUM_PATH") or None)
         page = browser.new_page()
         page.on("pageerror", lambda e: page_errors.append(str(e)))
-        page.on("dialog", lambda d: d.accept())
+        page.on("dialog", lambda d: d.accept() if STATE["accept_dialogs"] else d.dismiss())
         page.route(f"https://{SUPA_HOST}/**", sb_handler)
         page.route("http://127.0.0.1:8787/**", lambda r: r.abort())  # WA bridge down
 
@@ -220,20 +225,48 @@ def main():
         page.click("#tabReview")
         page.wait_for_selector("#draftList .draft")
         check(page.locator("#draftList .draft").count() == 25, "Review renders 25 cards/page")
-        check("Page 1 / 3" in page.locator("#draftPager").inner_text(), "Review pager shows Page 1 / 3")
-        check(page.locator("#draftFilteredBar").is_hidden(), "filtered bar hidden with no filters")
+        check(page.locator("#draftStatus").input_value() == "live", "Review defaults to Live only")
+        check("Page 1 / 2" in page.locator("#draftPager").inner_text(), "Live Review pager shows Page 1 / 2")
+        check(page.locator("#draftFilteredBar").is_hidden(), "filtered bar hidden on default Live view")
+        page.locator('#draftPager [data-pg="next"]').click()
+        check("Page 2 / 2" in page.locator("#draftPager").inner_text(), "Live Review pager flips to Page 2 / 2")
+        page.select_option("#draftStatus", "all")
+        check("Page 1 / 3" in page.locator("#draftPager").inner_text(), "Live + Expired resets pager to Page 1 / 3")
+        page.select_option("#draftStatus", "expired")
+        check(page.locator("#draftFilteredBar").is_visible(), "explicit Expired status enables filtered actions")
+        check("(10)" in page.locator("#filtRejectBtn").inner_text(), "Expired status has 10 matches")
+        page.select_option("#draftStatus", "live")
 
         page.click('#draftQuick button[data-q="expired"]')
         page.wait_for_selector("#draftFilteredBar", state="visible")
+        check(page.locator("#draftStatus").input_value() == "expired", "expired chip switches incompatible Live status")
+        check(set(page.locator("#draftList .draft").evaluate_all("els => els.map(e => Number(e.dataset.id))")) == set(range(1, 11)),
+              "expired chip displays exactly the ten known-expired IDs")
         check("(10)" in page.locator("#filtRejectBtn").inner_text(), "Reject filtered shows (10)")
         page.screenshot(path=str(OUT / "admin_filtered_bar.png"))
+        STATE["accept_dialogs"] = False
+        page.click("#filtRejectBtn")
+        check(not STATE["patches"], "cancelling rejection sends no PATCH")
+        STATE["accept_dialogs"] = True
+        page.check("#draftSelectAll")
         page.click("#filtRejectBtn")  # confirm auto-accepted
         wait_badge(page, "draftCount", "(50)")
-        check(any("id=in." in u and '"rejected"' in b for u, b in STATE["patches"]),
-              "one id=in.() PATCH with status rejected sent")
+        rejects = [(u, b) for u, b in STATE["patches"] if json.loads(b).get("status") == "rejected"]
+        check(len(rejects) == 1 and set(parse_qs(urlparse(rejects[0][0]).query).get("id", [""])[0].removeprefix("in.(").removesuffix(")").split(",")) == {str(i) for i in range(1, 11)},
+              "exactly one bulk rejection PATCH targets only the ten expired IDs")
+        check({d["id"] for d in DRAFTS} == set(range(11, 61)), "all 50 live vacancies remain untouched")
         check("Rejected 10" in page.locator("#toast").inner_text(), "undo toast reports Rejected 10")
         check(page.locator("#toast .toast-undo").count() == 1, "undo button present")
-        page.click('#draftQuick button[data-q="expired"]')  # clear the filter
+        check(page.locator("#draftFilteredBar").is_hidden() and page.locator("#draftBulkBar").is_hidden() and not page.locator("#draftSelectAll").is_checked(),
+              "empty results clear both bulk bars and the select-all checkbox")
+        page.locator("#toast .toast-undo").click()
+        wait_badge(page, "draftCount", "(60)")
+        page.wait_for_selector("#draftFilteredBar", state="visible")
+        check({d["id"] for d in DRAFTS} == set(range(1, 61)), "Undo restores exactly the rejected fixture rows")
+        page.select_option("#draftStatus", "live")
+        check(not page.locator('#draftQuick button[data-q="expired"]').evaluate("el => el.classList.contains('on')"),
+              "switching back to Live clears the expired chip")
+        check("Page 1 / 2" in page.locator("#draftPager").inner_text(), "Live pager returns after Undo")
 
         print("== Manage tab + Pack B (lazy editors, pager) ==")
         page.click("#tabManage")

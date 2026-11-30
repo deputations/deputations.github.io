@@ -1190,13 +1190,18 @@ function wireApp() {
   // Status (Live / Expired) — default 'live'; a bad persisted value falls back to live.
   if ($('draftStatus')) {
     $('draftStatus').value = STATUS_FILTERS.includes(ui.draftStatus) ? ui.draftStatus : 'live';
-    $('draftStatus').onchange = () => { saveUI({ draftStatus: $('draftStatus').value }); DRAFT_PAGE = 1; renderDrafts(); };
+    syncDraftDateChips();
+    $('draftStatus').onchange = () => {
+      syncDraftDateChips();
+      saveUI({ draftStatus: $('draftStatus').value, draftQuick: [...DRAFT_QUICK] });
+      DRAFT_PAGE = 1; renderDrafts();
+    };
   }
   let _draftFilterTimer = null;
   if ($('draftSearch')) $('draftSearch').oninput = () => { clearTimeout(_draftFilterTimer); _draftFilterTimer = setTimeout(() => { saveUI({ draftSearch: $('draftSearch').value }); DRAFT_PAGE = 1; renderDrafts(); }, 200); };
 
   // quick-filter chips (Review): High/Med/Low OR-combine; the rest AND-combine.
-  // active ↔ expired are opposites, so turning one on turns the other off.
+  // Date chips must also be compatible with the Status dropdown.
   if ($('draftQuick')) $('draftQuick').querySelectorAll('button').forEach((b) => {
     b.classList.toggle('on', DRAFT_QUICK.has(b.dataset.q));
     b.onclick = () => {
@@ -1205,11 +1210,18 @@ function wireApp() {
         DRAFT_QUICK.delete(k);
       } else {
         DRAFT_QUICK.add(k);
-        const opp = { active: 'expired', expired: 'active' }[k];
-        if (opp) DRAFT_QUICK.delete(opp);
+        const status = $('draftStatus');
+        if (k === 'expired') {
+          DRAFT_QUICK.delete('active');
+          DRAFT_QUICK.delete('closing');
+          if (status && ['live', 'live_nodate'].includes(status.value)) status.value = 'expired';
+        } else if (k === 'active' || k === 'closing') {
+          DRAFT_QUICK.delete('expired');
+          if (status?.value === 'expired') status.value = 'live';
+        }
       }
-      $('draftQuick').querySelectorAll('button').forEach((x) => x.classList.toggle('on', DRAFT_QUICK.has(x.dataset.q)));
-      saveUI({ draftQuick: [...DRAFT_QUICK] });
+      syncDraftDateChips();
+      saveUI({ draftStatus: $('draftStatus')?.value || 'live', draftQuick: [...DRAFT_QUICK] });
       DRAFT_PAGE = 1; renderDrafts();
     };
   });
@@ -1422,7 +1434,7 @@ function wireApp() {
   $('rejectAllBtn').onclick = async () => {
     const n = CURRENT_DRAFT_IDS.length;
     if (!n) return toast('No drafts to reject');
-    if (!confirm(`Reject ALL ${n} draft(s)?\nThey move to Manage → Rejected (and you can Undo for a few seconds).`)) return;
+    if (!confirm(`Reject ALL ${n} draft(s) in the entire queue, including drafts hidden by filters?\nThey move to Manage → Rejected (and you can Undo for a few seconds).`)) return;
     const viewFilt = `&marked_for_review=eq.${REVIEW_VIEW === 'marked'}`;
     const b = $('rejectAllBtn'); b.disabled = true;
     try {
@@ -1553,6 +1565,18 @@ let DRAFT_QUICK = new Set();   // active quick-filter chips (confidence / gaps /
 // exist after the first loadDrafts) — consumed by populateDraft*Filter below
 let RESTORE_LEVEL = '';
 let RESTORE_SOURCE = '';
+
+// A dropdown change (or restoring old saved filters) takes precedence over
+// incompatible date chips. Other chips remain independent narrowing filters.
+function syncDraftDateChips() {
+  const status = $('draftStatus')?.value || 'live';
+  if (['live', 'live_nodate'].includes(status)) DRAFT_QUICK.delete('expired');
+  if (status === 'expired') {
+    DRAFT_QUICK.delete('active');
+    DRAFT_QUICK.delete('closing');
+  }
+  $('draftQuick')?.querySelectorAll('button').forEach((b) => b.classList.toggle('on', DRAFT_QUICK.has(b.dataset.q)));
+}
 
 async function loadDrafts() {
   try {
@@ -1714,6 +1738,8 @@ function renderDrafts() {
     const filtering = q || src || lvl || DRAFT_QUICK.size || status !== 'all';
     list.innerHTML = `<p class="muted">${filtering ? 'No drafts match the current filters — widen the Status / Level / Source / chips to see the rest.' : 'No drafts awaiting review. 🎉'}</p>`;
     if (pager) pager.innerHTML = '';
+    if ($('draftSelectAll')) $('draftSelectAll').checked = false;
+    updateBulkBar();
     return;
   }
   const pages = Math.max(1, Math.ceil(rows.length / DRAFT_PAGE_SIZE));
@@ -1812,7 +1838,10 @@ function draftFiltersActive() {
     (($('draftSearch') && $('draftSearch').value) || '').trim()
     || ($('draftLevel') && $('draftLevel').value)
     || ($('draftSource') && $('draftSource').value)
-    || DRAFT_QUICK.size,
+    || DRAFT_QUICK.size
+    // Keep the default Live view free of bulk-filter actions unless the
+    // reviewer explicitly narrows it with another filter or status mode.
+    || ['expired', 'live_nodate'].includes($('draftStatus')?.value),
   );
 }
 
@@ -1830,7 +1859,7 @@ function updateFilteredBar(n) {
 }
 
 // Acts on EVERY draft matching the current filters (search + Level + Source +
-// quick chips) — all pages, not just the visible one. One id=in.() PATCH per
+// Status + quick chips) — all pages, not just the visible one. One id=in.() PATCH per
 // 100 rows; undoable like the other bulk paths. Unsaved inline edits are NOT
 // included (same caveat as Approve all).
 async function bulkActOnFiltered(action) {
@@ -1839,6 +1868,8 @@ async function bulkActOnFiltered(action) {
   const status = action === 'approve' ? 'approved' : 'rejected';
   const verb = action === 'approve' ? 'Approve & PUBLISH' : 'Reject';
   const warn = `${verb} ${rows.length} draft(s) matching the current filters — every page, not just this one.\n\n`
+    + ($('draftStatus')?.value === 'expired' && !DRAFT_QUICK.has('expired')
+      ? 'Expired only also includes older or unclassifiable undated notices. The expired quick chip selects confirmed past deadlines only.\n\n' : '')
     + `Unsaved inline edits aren't included — Save those first if needed.`;
   if (rows.length >= 50) {
     const typed = prompt(`${warn}\n\nThis is a large batch. Type the number ${rows.length} to confirm:`);

@@ -139,6 +139,50 @@ def test_review_status_selector_defaults_to_live_and_filters(page, base_url: str
     assert _cards_visible(page) == 4, "Live + Expired view shows every row"
 
 
+def test_review_deadline_chips_cooperate_with_status_and_bulk_scope(page, base_url: str):
+    _seed_admin_session(page, base_url, with_draft_rows=True)
+    page.locator("button[data-tab='review']").click()
+    page.wait_for_function("() => document.querySelectorAll('#draftList .draft').length === 2")
+    sel = page.locator("#draftStatus")
+    expired = page.locator('#draftQuick button[data-q="expired"]')
+    active = page.locator('#draftQuick button[data-q="active"]')
+    closing = page.locator('#draftQuick button[data-q="closing"]')
+    reject = page.locator("#filtRejectBtn")
+    bar = page.locator("#draftFilteredBar")
+
+    sel.select_option("live_nodate")
+    assert _cards_visible(page) == 3
+    assert "(3)" in reject.inner_text()
+    expired.click()
+    assert sel.input_value() == "expired"
+    assert _cards_visible(page) == 1
+    assert "(1)" in reject.inner_text()
+    assert page.get_by_text("Old No-Date Post", exact=False).count() == 0
+
+    expired.click()  # status remains Expired only; now includes stale undated
+    assert _cards_visible(page) == 2
+    assert "(2)" in reject.inner_text()
+    expired.click()
+    sel.select_option("live")
+    assert _cards_visible(page) == 2
+    assert "on" not in (expired.get_attribute("class") or "").split()
+    assert bar.is_hidden()
+
+    active.click()
+    closing.click()  # no matching deadline within seven days in this fixture
+    assert _cards_visible(page) == 0
+    assert bar.is_hidden()
+    expired.click()
+    assert _cards_visible(page) == 1
+    assert sel.input_value() == "expired"
+    assert "on" not in (active.get_attribute("class") or "").split()
+    assert "on" not in (closing.get_attribute("class") or "").split()
+    active.click()
+    assert sel.input_value() == "live"
+    assert _cards_visible(page) == 2
+    assert "on" not in (expired.get_attribute("class") or "").split()
+
+
 def test_status_filter_helper_is_the_single_source_of_truth(page, base_url: str):
     _seed_admin_session(page, base_url, with_draft_rows=False)
     rows = [
