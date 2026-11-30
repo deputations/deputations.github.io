@@ -1,15 +1,20 @@
 """Regression: the Live/Expired Status selectors on the Review queue + Monitor tab.
 
-Added with the shq-2026-11-30-003 change (admin-ingest.js ?v=sb60). The
-owner's rule: both tabs default to Live-only, and the shared
-``statusFilterRows()`` helper is the single source of truth for "live"
-(days-left null or >= 0 — a missing last date is live, same as the 'active'
-quick chip) vs "expired" (days-left < 0).
+Owner's rule: every admin tab defaults to Live-only, and the shared
+``statusFilterRows()`` helper is the single source of truth for "live".
+
+"Live" mirrors the PUBLIC site's own Active definition (app.js recomputeStatus,
+build_data.py, india-map-data.js#isActive): a row is live when its last date to
+apply is today-or-later, OR it has no last date but a RECENT notification
+(within UNDATED_ACTIVE_DAYS=60 — deputation calls allow 45–60 days to apply, so
+an older undated notice is almost certainly closed). This is the fix that stopped
+the Verify tab counting every no-last-date row as live (579 → ~live-only).
+
+Note it deliberately differs from the user-toggle "active" quick chip, which
+keeps ALL undated rows visible; that chip's semantics are untouched.
 
 The admin app boots headless by seeding a valid session in localStorage
-(``dep_admin_sess_v1``) and stubbing the two REST reads ``boot()`` performs
-(admins allow-list, draft listing). The monitor sidecar files are the real
-committed data, so the monitor assertions cover the live data shape.
+(``dep_admin_sess_v1``) and stubbing the REST reads ``boot()`` performs.
 """
 from __future__ import annotations
 
@@ -24,21 +29,31 @@ def _seed_admin_session(page, base_url: str, *, with_draft_rows: bool) -> None:
     expires_at = int(time.time()) + 3600
     future = (date.today() + timedelta(days=30)).isoformat()
     past = (date.today() - timedelta(days=30)).isoformat()
+    # Four drafts covering every live/expired case under the public rule:
     drafts = [
-        {
+        {   # future deadline -> live
             "id": "d-live", "status": "draft", "confidence": "high",
             "post_name": "Live Post", "last_date_to_apply": future,
+            "notification_date": (date.today() - timedelta(days=5)).isoformat(),
             "created_at": "2026-01-01T00:00:00Z", "source_type": "notification",
         },
-        {
-            "id": "d-expired", "status": "draft", "confidence": "high",
-            "post_name": "Expired Post", "last_date_to_apply": past,
+        {   # no deadline but a recent notification -> live
+            "id": "d-recent-nodate", "status": "draft", "confidence": "high",
+            "post_name": "Recent No-Date Post", "last_date_to_apply": "",
+            "notification_date": (date.today() - timedelta(days=10)).isoformat(),
             "created_at": "2026-01-02T00:00:00Z", "source_type": "notification",
         },
-        {
-            "id": "d-nodate", "status": "draft", "confidence": "high",
-            "post_name": "No Date Post", "last_date_to_apply": "",
+        {   # past deadline -> expired
+            "id": "d-expired", "status": "draft", "confidence": "high",
+            "post_name": "Expired Post", "last_date_to_apply": past,
+            "notification_date": (date.today() - timedelta(days=90)).isoformat(),
             "created_at": "2026-01-03T00:00:00Z", "source_type": "notification",
+        },
+        {   # no deadline AND an old notification -> not live (expired)
+            "id": "d-old-nodate", "status": "draft", "confidence": "high",
+            "post_name": "Old No-Date Post", "last_date_to_apply": "",
+            "notification_date": (date.today() - timedelta(days=120)).isoformat(),
+            "created_at": "2026-01-04T00:00:00Z", "source_type": "notification",
         },
     ]
 
@@ -51,7 +66,7 @@ def _seed_admin_session(page, base_url: str, *, with_draft_rows: bool) -> None:
                 body=json.dumps([{"email": "admin@example.dev"}]),
             )
         elif "/rest/v1/vacancies" in url:
-            # with_draft_rows=True: serve the three fixture rows once, then the
+            # with_draft_rows=True: serve the four fixture rows once, then the
             # 1000-row pages come back empty so fetchAll() terminates.
             body = drafts if with_draft_rows else []
             if re.search(r"offset=1000", url):
@@ -97,27 +112,34 @@ def test_review_status_selector_defaults_to_live_and_filters(page, base_url: str
     )
     sel = page.locator("#draftStatus")
     assert sel.count() == 1, "Review toolbar must carry the #draftStatus selector"
-    # Default: Live. Live set = future-deadline row + no-deadline row; the
-    # past-deadline row is hidden.
     assert sel.input_value() == "live", "the Live-only default is the owner's rule"
-    assert _cards_visible(page) == 2, "live view shows live + no-date rows, hides the expired one"
+    # Live = future-deadline row + recent-undated row (public rule). The
+    # past-deadline row and the old-undated row are hidden.
+    assert _cards_visible(page) == 2, "live view shows the two live rows, hides the two expired"
 
     sel.select_option("expired")
     page.wait_for_timeout(400)
-    assert _cards_visible(page) == 1, "expired-only view shows just the past-deadline row"
+    assert _cards_visible(page) == 2, "expired-only view shows just the two non-live rows"
     assert page.get_by_text("Expired Post", exact=False).count() >= 1
+    assert page.get_by_text("Old No-Date Post", exact=False).count() >= 1
 
     sel.select_option("all")
     page.wait_for_timeout(400)
-    assert _cards_visible(page) == 3, "Live + Expired view shows every row"
+    assert _cards_visible(page) == 4, "Live + Expired view shows every row"
 
 
 def test_status_filter_helper_is_the_single_source_of_truth(page, base_url: str):
     _seed_admin_session(page, base_url, with_draft_rows=False)
     rows = [
+        # future deadline -> live
         {"last_date_to_apply": (date.today() + timedelta(days=5)).isoformat()},
+        # past deadline -> expired
         {"last_date_to_apply": (date.today() - timedelta(days=5)).isoformat()},
-        {"last_date_to_apply": ""},
+        # no deadline, recent notification -> live (public 60-day rule)
+        {"last_date_to_apply": "", "notification_date": (date.today() - timedelta(days=10)).isoformat()},
+        # no deadline, old notification -> NOT live
+        {"last_date_to_apply": "", "notification_date": (date.today() - timedelta(days=100)).isoformat()},
+        # far-future deadline -> live
         {"last_date_to_apply": "2099-01-01"},
     ]
     out = page.evaluate(
@@ -129,9 +151,9 @@ def test_status_filter_helper_is_the_single_source_of_truth(page, base_url: str)
         })""",
         rows,
     )
-    assert out["live"] == 3, "no-date and future rows count as live (matches the 'active' chip)"
-    assert out["expired"] == 1, "only the past-deadline row is expired"
-    assert out["all"] == 4
+    assert out["live"] == 3, "two future-deadline + one recent-undated row are live"
+    assert out["expired"] == 2, "the past-deadline row and the old-undated row are expired"
+    assert out["all"] == 5
     # A bad persisted value falls back to 'live' — the tab can never render an
     # unknown mode.
     assert out["bad"] == 3

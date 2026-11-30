@@ -1635,18 +1635,33 @@ function rowMatchesQuery(r, q) {
 const _daysLeft = (r) => (window.DepUtils ? DepUtils.getDaysUntilDate(r.last_date_to_apply) : null);
 
 /* Live / Expired status selectors (Review #draftStatus, Monitor #monStatus,
- * Verify #vfStatus — same semantics everywhere). 'live' = last date is today
- * or future, or there is no last date at all (unknown = live, matching the
- * 'active' quick chip); 'expired' = last date strictly in the past; 'all' =
- * no status filter. */
+ * Verify #vfStatus — same semantics everywhere).
+ *
+ * 'live' mirrors the PUBLIC site's own "Active" definition (app.js
+ * recomputeStatus / PublicVacancies.classify, build_data.py, and
+ * india-map-data.js#isActive): a row is live when its last date to apply is
+ * today or later, OR it has no last date but a recent notification
+ * (within UNDATED_ACTIVE_DAYS — deputation calls usually allow 45–60 days
+ * to apply, so an older undated notice is almost certainly closed).
+ * 'expired' = everything that is not live (past last date, or undated and
+ * not recent). 'all' = no status filter.
+ *
+ * NOTE: this deliberately differs from the "active" quick chip, which keeps
+ * ALL undated rows visible — the chip is a user-toggled OR-filter with its
+ * own documented semantics and is left unchanged. */
 const STATUS_FILTERS = ['live', 'all', 'expired'];
+const UNDATED_ACTIVE_DAYS = 60;   // keep in sync with app.js UNDATED_ACTIVE_DAYS
+function rowIsLive(r) {
+  const d = _daysLeft(r);
+  if (d != null) return d >= 0;
+  // No last date: live only if the notification itself is recent (public rule).
+  const nd = _daysLeft({ last_date_to_apply: r.notification_date });
+  return nd != null && nd >= -UNDATED_ACTIVE_DAYS;
+}
 function statusFilterRows(rows, mode) {
   if (mode === 'all') return rows;
-  return rows.filter((r) => {
-    const d = _daysLeft(r);
-    if (mode === 'expired') return d != null && d < 0;
-    return d == null || d >= 0;
-  });
+  if (mode === 'expired') return rows.filter((r) => !rowIsLive(r));
+  return rows.filter(rowIsLive);
 }
 
 // The full Review filter chain (search + level + source + quick chips) — used
@@ -1670,9 +1685,10 @@ function applyDraftFilters(rows) {
     if (DRAFT_QUICK.has('closing')) filtered = filtered.filter((r) => { const d = _daysLeft(r); return d != null && d >= 0 && d <= 7; });
     if (DRAFT_QUICK.has('expired')) filtered = filtered.filter((r) => { const d = _daysLeft(r); return d != null && d < 0; });
   }
-  // Status selector (Review tab): 'live' by default. Independent of the quick
-  // chips above — a row with no last date passes 'live' here, as it does for
-  // the 'active' chip, so the two stay consistent.
+  // Status selector (Review tab): 'live' by default. Mirrors the PUBLIC site's
+  // Active rule (no last date counts as live only when the notification is
+  // recent — see statusFilterRows), which differs from the 'active' quick chip
+  // above (user-toggled, keeps ALL undated rows visible).
   const st = ($('draftStatus')?.value || 'live');
   filtered = statusFilterRows(filtered, STATUS_FILTERS.includes(st) ? st : 'live');
   return filtered;
@@ -3940,11 +3956,20 @@ async function loadMonitor() {
     // loadMonitor(). Links with no match yet default to Live, so a fresh pass
     // never hides its newest notices.
     const monStatus = STATUS_FILTERS.includes(MON_STATE.monStatus) ? MON_STATE.monStatus : 'live';
+    // Same public-site rule as the vacancy tabs: known deadline → live when
+    // >= today; no known deadline → live only if the notice itself is recent
+    // (first_seen within UNDATED_ACTIVE_DAYS), since the monitor's link data
+    // carries no deadlines. A brand-new notice always passes, so a fresh
+    // monitor pass never hides its own newest links. A notice with neither a
+    // mapped deadline NOR a recency signal is shown (live?), not hidden —
+    // triage shows you what you can't yet classify.
     const rowStatusOf = (r) => {
       const dl = MON_STATE.linkDeadlines && MON_STATE.linkDeadlines[fixupPushUrl(r.url || '').toLowerCase()];
       const d = _daysLeft({ last_date_to_apply: dl });
-      if (d == null) return 'live';   // no known deadline → treated as live (never hidden)
-      return d < 0 ? 'expired' : 'live';
+      if (d != null) return d < 0 ? 'expired' : 'live';
+      const seen = _daysLeft({ last_date_to_apply: r.first_seen });
+      if (seen == null) return 'live';   // no signal either way → don't hide it
+      return seen >= -UNDATED_ACTIVE_DAYS ? 'live' : 'expired';
     };
     const confAll = (dep.confirmed || 0);
     const alreadyAdded = (dep.already_added || 0);
@@ -3988,17 +4013,23 @@ async function loadMonitor() {
         return 0;
       });
     };
-    // statusChip: show LIVE / EXPIRED / ? per row so the Status selector has
-    // visible teeth. '?' = the link has no deadline mapped yet (defaults to Live
-    // in the filter, so it is never hidden).
+    // statusChip: LIVE / EXPIRED (solid) or live?/stale? (dashed) per row so the
+    // Status selector has visible teeth. Solid = a deadline was mapped from the
+    // site records; dashed = no deadline mapped, so the notice's own recency
+    // (first_seen) decides — a brand-new notice reads live?, an old one stale?.
     const statusChip = (r) => {
       const st = rowStatusOf(r);
       const dl = (MON_STATE.linkDeadlines || {})[fixupPushUrl(r.url || '').toLowerCase()];
-      if (st === 'live' && !dl) return '<span class="chip" style="font-size:10px;padding:1px 6px" title="No deadline mapped yet — treated as live">live?</span>';
-      const title = st === 'expired' ? `Last date to apply ${dl} — already passed` : `Last date to apply ${dl}`;
+      if (dl) {
+        const title = st === 'expired' ? `Last date to apply ${dl} — already passed` : `Last date to apply ${dl}`;
+        return st === 'expired'
+          ? `<span class="chip" style="font-size:10px;padding:1px 6px;color:#ff8a8a" title="${escapeHtml(title)}">EXPIRED</span>`
+          : `<span class="chip" style="font-size:10px;padding:1px 6px;color:var(--good,#37c46b)" title="${escapeHtml(title)}">LIVE</span>`;
+      }
+      // No deadline mapped: the verdict rests on the notice's own recency.
       return st === 'expired'
-        ? `<span class="chip" style="font-size:10px;padding:1px 6px;color:#ff8a8a" title="${escapeHtml(title)}">EXPIRED</span>`
-        : `<span class="chip" style="font-size:10px;padding:1px 6px;color:var(--good,#37c46b)" title="${escapeHtml(title)}">LIVE</span>`;
+        ? '<span class="chip" style="font-size:10px;padding:1px 6px;border:1px dashed #ff8a8a;color:#ff8a8a" title="No deadline in the site records; this notice is old (last seen over 60 days ago) — likely closed">stale?</span>'
+        : '<span class="chip" style="font-size:10px;padding:1px 6px;border:1px dashed var(--good,#37c46b);color:var(--good,#37c46b)" title="No deadline in the site records; the notice is recent, so it is treated as live">live?</span>';
     };
     const tableFor = (rows, selectable, withStatus) => {
       const data = sortedRows(rows);

@@ -7621,3 +7621,55 @@ focus:    Live/Expired status filter on Review queue + Monitor tab (default Live
 - If the monitor sidecar starts recording deadlines (leads.json last_date_to_apply),
   switch loadMonLinkDeadlines() to read those first — it is a drop-in since both
   paths feed the same MON_STATE.linkDeadlines map.
+
+## session shq-2026-11-30-004
+```
+branch:   main
+focus:    Verify-tab Live fix: align "live" with the public site's Active rule (579 -> ~277 pending)
+```
+### inbound context read
+- Owner: "The Verify tab should show only live by default (~338 on the live site),
+  but it shows 579. Check how and correct it."
+- Root cause found: the Verify "Live" rule was `no last-date OR last-date>=today`,
+  so it counted ALL 395 no-last-date pending rows as live (=575, ~the 579 seen).
+  The public site's Active KPI (337) uses a DIFFERENT rule — app.js
+  recomputeStatus / build_data.py infer_status / india-map-data.js#isActive:
+  a no-last-date vacancy is Active only if its NOTIFICATION is within
+  UNDATED_ACTIVE_DAYS (60); older undated ones are "Unknown", not Active.
+
+### work done
+- admin-ingest.js statusFilterRows(): "live" now mirrors the public rule —
+  rowIsLive() = (last_date>=today) OR (no last_date AND notification_date within
+  60d). 'expired' = not live. Shared by Review #draftStatus, Monitor #monStatus,
+  Verify #vfStatus. Kept the "active" quick chip unchanged (it still shows all
+  undated rows — user-toggled OR-filter, documented as a deliberate difference).
+- Monitor rowStatusOf(): no-deadline rows now judged by first_seen recency
+  (same 60d); a notice with no deadline AND no recency signal shows as live?
+  (never auto-hidden). Chips now show LIVE/EXPIRED (deadline mapped) or
+  live?/stale? (recency only).
+- Fix count: pending "live" under the public rule = 180 (live deadline) + 97
+  (recent-undated) = 277. NOT 338 — 338 is the ALL-approved live KPI; the
+  Verify tab shows only the unverified/pending subset, so ~60 already-verified
+  live rows correctly don't appear. Owner's "a few more depending on snapshot"
+  expectation holds; expect ~277, not ~338.
+- Regression: tests/test_admin_status_filters.py rewritten to the public rule
+  (4 draft fixtures covering live-deadline / past-deadline / recent-undated /
+  old-undated). 14 admin-page tests pass.
+- Also caught + fixed a self-introduced regression this turn: rewriting
+  statusFilterRows() had dropped the `const STATUS_FILTERS` declaration that
+  5 call sites use -> boot() threw at wireMonitor and the whole admin app
+  stuck on the login card. Restored the const. (node --check does NOT catch
+  this — it's a runtime reference, not a syntax error; caught by a Playwright
+  pageerror probe.)
+- cache-bust admin-ingest.js ?v=sb60 -> sb61.
+
+### gotchas for next session
+- node --check passes even with a missing const (reference resolved at runtime);
+  a missing top-level const only shows up as a PageError at the first call site.
+  Probe with `page.evaluate('typeof X')` when a page "silently fails to load".
+- The public "Active" definition lives in THREE places that must stay in sync:
+  app.js recomputeStatus/UNDATED_ACTIVE_DAYS, build_data.py infer_status, and
+  india-map-data.js#isActive. This admin helper now mirrors that rule; if the
+  60-day constant changes, change it in all four.
+- Do NOT "fix" the Verify count to literally match 338 — the pending subset is
+  genuinely smaller than all-approved live. 338≈337 is the public KPI.
