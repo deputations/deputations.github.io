@@ -112,10 +112,21 @@ def test_review_status_selector_defaults_to_live_and_filters(page, base_url: str
     )
     sel = page.locator("#draftStatus")
     assert sel.count() == 1, "Review toolbar must carry the #draftStatus selector"
+    # All four status options must be present, incl. the looser 'live_nodate'.
+    opts = page.locator("#draftStatus option").all_inner_texts()
+    assert any("No last date" in o for o in opts), "the 'Live + No last date' option must exist"
     assert sel.input_value() == "live", "the Live-only default is the owner's rule"
     # Live = future-deadline row + recent-undated row (public rule). The
     # past-deadline row and the old-undated row are hidden.
     assert _cards_visible(page) == 2, "live view shows the two live rows, hides the two expired"
+
+    # Live + No last date = the live rows PLUS the old-undated row (4 of the 4
+    # fixtures minus the one past-deadline row): the looser rule re-exposed.
+    sel.select_option("live_nodate")
+    page.wait_for_timeout(400)
+    assert _cards_visible(page) == 3, "live_nodate shows live rows + no-last-date rows"
+    assert page.get_by_text("Old No-Date Post", exact=False).count() >= 1, \
+        "the old-undated row must be visible under live_nodate (hidden under plain live)"
 
     sel.select_option("expired")
     page.wait_for_timeout(400)
@@ -145,6 +156,7 @@ def test_status_filter_helper_is_the_single_source_of_truth(page, base_url: str)
     out = page.evaluate(
         """(rows) => ({
           live: statusFilterRows(rows, 'live').length,
+          liveNodate: statusFilterRows(rows, 'live_nodate').length,
           expired: statusFilterRows(rows, 'expired').length,
           all: statusFilterRows(rows, 'all').length,
           bad: statusFilterRows(rows, STATUS_FILTERS.includes('bogus') ? 'bogus' : 'live').length,
@@ -152,6 +164,11 @@ def test_status_filter_helper_is_the_single_source_of_truth(page, base_url: str)
         rows,
     )
     assert out["live"] == 3, "two future-deadline + one recent-undated row are live"
+    # live_nodate = live rows (3: future-deadline, recent-undated, far-future)
+    # PLUS every no-last-date row (the two undated rows: recent + old) = 4.
+    # The old-undated row is not live on its own but is kept here because it
+    # has no last date — that's the looser rule this option re-exposes.
+    assert out["liveNodate"] == 4, "live + every no-last-date row (recent & old undated included)"
     assert out["expired"] == 2, "the past-deadline row and the old-undated row are expired"
     assert out["all"] == 5
     # A bad persisted value falls back to 'live' — the tab can never render an

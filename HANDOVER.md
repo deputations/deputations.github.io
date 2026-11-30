@@ -7673,3 +7673,33 @@ focus:    Verify-tab Live fix: align "live" with the public site's Active rule (
   60-day constant changes, change it in all four.
 - Do NOT "fix" the Verify count to literally match 338 — the pending subset is
   genuinely smaller than all-approved live. 338≈337 is the public KPI.
+
+## session shq-2026-11-30-005
+```
+branch:   main
+focus:    Status dropdown: add "Live + No last date" option (looser rule, on demand)
+```
+### work done
+- Owner: keep a "Live + No Last date" option in the Status dropdowns.
+- STATUS_FILTERS gains 'live_nodate' (all tabs: Review #draftStatus, Verify
+  #vfStatus, Monitor #monStatus). statusFilterRows(): live_nodate = rowIsLive
+  (public 60-day rule) OR row has no last date at all — the pre-fix looser
+  rule, now explicit instead of default.
+- Monitor rowStatusOf unchanged (still recency-based); showRows adds a
+  live_nodate branch: show all rows except those with a known past deadline
+  (hasPastDeadline), so undated links stay visible there too. hiddenNote and
+  the empty-state message became mode-aware (live_nodate hides only
+  past-deadline rows, not old-undated ones).
+- Fixed a latent inconsistency: wireApp's vfStatus restore used a hard-coded
+  ['live','all','expired'] list (would have rejected a persisted
+  'live_nodate'); now uses STATUS_FILTERS.
+- Test: test_admin_status_filters.py covers live_nodate at both the helper
+  level (3 live + 2 undated = 4 of 5 fixture rows; old-undated NOT live but
+  shown) and the Review UI (Old No-Date Post appears only under live_nodate).
+- cache-bust admin-ingest.js ?v=sb61 -> sb62. 7 admin tests pass.
+### gotchas for next session
+- Any new Status option must be added in FOUR places: STATUS_FILTERS, the
+  three <select>s in admin-ingest.html, statusFilterRows(), and the monitor's
+  showRows chain. Validation everywhere goes through STATUS_FILTERS (the one
+  hard-coded list was found and fixed here — audit `grep "live', 'all'"` if
+  adding more).

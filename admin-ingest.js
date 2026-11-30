@@ -1040,7 +1040,7 @@ function wireApp() {
   RESTORE_MG_SOURCE = ui.mgSource || '';
   RESTORE_VF_SOURCE = ui.vfSource || '';
   RESTORE_VF_LEVEL = ui.vfLevel || '';
-  if ($('vfStatus')) $('vfStatus').value = ['live', 'all', 'expired'].includes(ui.vfStatus) ? ui.vfStatus : 'live';
+  if ($('vfStatus')) $('vfStatus').value = STATUS_FILTERS.includes(ui.vfStatus) ? ui.vfStatus : 'live';
   if ($('draftSearch')) $('draftSearch').value = ui.draftSearch || '';
   if ($('mgSearch')) $('mgSearch').value = ui.mgSearch || '';
   if ($('vfSearch')) $('vfSearch').value = ui.vfSearch || '';
@@ -1643,13 +1643,17 @@ const _daysLeft = (r) => (window.DepUtils ? DepUtils.getDaysUntilDate(r.last_dat
  * today or later, OR it has no last date but a recent notification
  * (within UNDATED_ACTIVE_DAYS — deputation calls usually allow 45–60 days
  * to apply, so an older undated notice is almost certainly closed).
+ * 'live_nodate' = live rows PLUS every row with no last date at all (the old,
+ * looser rule, re-exposed on demand — undated notices you can't judge are kept
+ * visible rather than dropped by the 60-day default).
  * 'expired' = everything that is not live (past last date, or undated and
  * not recent). 'all' = no status filter.
  *
- * NOTE: this deliberately differs from the "active" quick chip, which keeps
- * ALL undated rows visible — the chip is a user-toggled OR-filter with its
- * own documented semantics and is left unchanged. */
-const STATUS_FILTERS = ['live', 'all', 'expired'];
+ * NOTE: 'live_nodate' deliberately differs from the "active" quick chip, which
+ * keeps ALL undated rows visible — the chip is a user-toggled OR-filter with its
+ * own documented semantics and is left unchanged. 'live_nodate' is a STATUS
+ * selector option, not a chip. */
+const STATUS_FILTERS = ['live', 'live_nodate', 'all', 'expired'];
 const UNDATED_ACTIVE_DAYS = 60;   // keep in sync with app.js UNDATED_ACTIVE_DAYS
 function rowIsLive(r) {
   const d = _daysLeft(r);
@@ -1661,6 +1665,7 @@ function rowIsLive(r) {
 function statusFilterRows(rows, mode) {
   if (mode === 'all') return rows;
   if (mode === 'expired') return rows.filter((r) => !rowIsLive(r));
+  if (mode === 'live_nodate') return rows.filter((r) => rowIsLive(r) || _daysLeft(r) == null);
   return rows.filter(rowIsLive);
 }
 
@@ -3990,7 +3995,15 @@ async function loadMonitor() {
     const newRows = (dep.confirmed_list || []).filter((r) => r && r.url && !r.already_added && !r.in_queue && !r.dup_of && !isDismissed(r));
     const queueRows = (dep.in_queue_list || (dep.confirmed_list || [])).filter((r) => r && r.in_queue);
     const hiddenExpired = newRows.filter((r) => rowStatusOf(r) === 'expired').length;
+    // 'live_nodate': live rows plus every row with no mapped deadline (the
+    // looser rule) — undated notices you can't judge stay visible.
+    const hasPastDeadline = (r) => {
+      const dl = MON_STATE.linkDeadlines && MON_STATE.linkDeadlines[fixupPushUrl(r.url || '').toLowerCase()];
+      const d = _daysLeft({ last_date_to_apply: dl });
+      return d != null && d < 0;
+    };
     const showRows = monStatus === 'expired' ? newRows.filter((r) => rowStatusOf(r) === 'expired')
+      : monStatus === 'live_nodate' ? newRows.filter((r) => !hasPastDeadline(r))
       : monStatus === 'live' ? newRows.filter((r) => rowStatusOf(r) === 'live')
       : newRows;
     const dupRows = (dep.confirmed_list || []).filter((r) => r && r.already_added);
@@ -4064,8 +4077,12 @@ async function loadMonitor() {
         <thead><tr>${selectable ? '<th style="width:22px"></th>' : ''}${th('#', '_idx')}${th('Organisation', 'org')}${th('Notice / revision link', 'url')}${th('Appeared', 'seen')}${withStatus ? '<th style="padding:6px 8px;border-bottom:1px solid var(--border,#2a2f3a);white-space:nowrap;font-size:12px;color:var(--muted)">Status</th>' : ''}</tr></thead>
         <tbody>${data.map((r, i) => tr(r, selectable ? i + 1 : null)).join('')}</tbody></table>`;
     };
-    const hiddenNote = (monStatus !== 'expired' && hiddenExpired > 0)
-      ? `<div style="font-size:11px;margin:0 0 6px;color:var(--muted,#8b93a7)">⏳ ${hiddenExpired} expired link(s) hidden by the Status filter — set Status to “Live + Expired” or “Expired only” to see them.</div>`
+    // What's hidden depends on the mode: 'live' hides everything expired;
+    // 'live_nodate' hides ONLY the past-deadline rows (undated links are shown
+    // there); 'all'/'expired' hide nothing.
+    const hiddenCount = monStatus === 'live_nodate' ? newRows.filter(hasPastDeadline).length : hiddenExpired;
+    const hiddenNote = (monStatus !== 'expired' && monStatus !== 'all' && hiddenCount > 0)
+      ? `<div style="font-size:11px;margin:0 0 6px;color:var(--muted,#8b93a7)">⏳ ${hiddenCount} link(s) hidden by the Status filter — set Status to “Live + Expired” or “Expired only” to see them.</div>`
       : '';
     let body = '';
     if (showRows.length) {
@@ -4080,8 +4097,10 @@ async function loadMonitor() {
       body += `<div id="monDepList" style="overflow:auto;max-height:420px;border:1px solid var(--border,#2a2f3a);border-radius:6px">${tableFor(showRows, true, true)}</div>`;
     } else if (newRows.length && monStatus === 'expired' && !hiddenExpired) {
       body += '<p class="muted" style="margin:0 0 6px">No expired deputation links — all un-pushed links are still live.</p>';
-    } else if (newRows.length && monStatus === 'live') {
-      body += '<p class="muted" style="margin:0 0 6px">All un-pushed links are expired — set Status to “Live + Expired” to see and dismiss them.</p>';
+    } else if (newRows.length && (monStatus === 'live' || monStatus === 'live_nodate')) {
+      body += monStatus === 'live_nodate'
+        ? '<p class="muted" style="margin:0 0 6px">All un-pushed links have a past deadline — set Status to “Live + Expired” to see and dismiss them.</p>'
+        : '<p class="muted" style="margin:0 0 6px">All un-pushed links are expired — set Status to “Live + Expired” to see and dismiss them.</p>';
     } else if (newCount > 0) {
       body += `<p class="muted" style="margin:0 0 6px">${newCount} new deputation links exist but the list is truncated in this dashboard data — refresh after the next pass.</p>`;
     } else {
