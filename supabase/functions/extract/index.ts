@@ -370,6 +370,17 @@ function parseIsoDate(s: unknown): Date | null {
 function toIsoDate(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
+// Expiry gate: a candidate whose last_date_to_apply is a reliably-parsable date
+// strictly in the past is already closed when ingested — it would enter the
+// Review queue only to sit there expired (see the 2026-11-30 expired-draft
+// cleanup). Only reliably-parsed dates trip it: an empty/ambiguous deadline is
+// KEPT and left to a human, and a deadline of TODAY still counts as live.
+function isExpiredDeadline(ld: unknown, now: Date = new Date()): boolean {
+  const d = parseIsoDate(ld);
+  if (!d) return false;
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) < today;
+}
 function validateAndFixDates(
   it: { notification_date?: string; last_date_to_apply?: string },
   now: Date = new Date(),
@@ -809,7 +820,21 @@ Deno.serve(async (req) => {
       };
     });
 
-    // ---- Hybrid dedupe + smart merge -------------------------------------
+    // ---- Expiry gate ------------------------------------------------------
+    // validateAndFixDates() above already ran its swap fixes on `kept`, so a
+    // parseable last_date strictly in the past is a genuinely closed cycle
+    // (typically an old notice a monitor picked up late). Drop it instead of
+    // queueing it as a doomed draft. Rows with a missing/unparseable deadline
+    // pass through untouched for human review.
+    let expiredDropped = 0;
+    const liveRows = rows.filter((r) => {
+      if (isExpiredDeadline(r.last_date_to_apply)) {
+        expiredDropped += 1;
+        return false;
+      }
+      return true;
+    });
+    const keyed = liveRows.map((r) => ({ r, ...keysOf(r) }));
     // Exact key match -> auto-merge (update draft in place, or queue an update
     // for an approved/live row). Loose match (same org|post|city|level, other
     // date) -> a possible-duplicate suggestion. No match -> insert as draft.
@@ -913,6 +938,9 @@ Deno.serve(async (req) => {
       duplicates_flagged: duplicatesFlagged,
       unchanged,
       candidates: items.length,
+      // >0 means this source had closed cycles; the caller can say so instead
+      // of reporting a silent "0 rows" for a notice that produced candidates.
+      expired_dropped: expiredDropped,
       ingest_job_id: job.id,
       providers: [...used],
     });

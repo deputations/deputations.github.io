@@ -1,0 +1,66 @@
+# One-shot owner tooling (2026-11-30): purge expired Review-queue drafts.
+#
+# DEFAULT IS DRY RUN — the first trigger only exports the expired rows and the
+# full draft census to scripts/_cleanup/report.json (committed back to main for
+# the owner's eyes). No delete happens until the owner re-triggers with
+# dry_run=false, and only after reviewing the report.
+#
+# Triggering:  Actions -> "Clean up expired drafts" -> Run workflow (main).
+#   1st run (dry_run=yes)  -> inspect scripts/_cleanup/report.json in the diff
+#   2nd run (dry_run=no)  -> deletes expired drafts, verifies, commits the report
+#
+# Safe to delete this workflow + script after the one real run (see report.json
+# + the follow-up expiry gates in the extract/submit functions).
+
+name: Clean up expired drafts (one-shot)
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Export the report WITHOUT deleting (default true; set false to delete)"
+        required: false
+        type: boolean
+        default: true
+      today:
+        description: "Override 'today' for the expiry comparison (YYYY-MM-DD); empty = CI's date"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cleanup-expired-drafts
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run cleanup (dry-run export or confirmed delete)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          CLEANUP_DRAFTS_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+          CLEANUP_TODAY: ${{ inputs.today }}
+        run: python scripts/cleanup_expired_drafts.py
+      - name: Persist the report
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add scripts/_cleanup/report.json
+          if git diff --cached --quiet; then
+            echo "Report unchanged — nothing to commit."
+          else
+            git commit -m "cleanup: expired-draft report ($CLEANUP_DRAFTS_DRY_RUN dry-run)
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>"
+            git push
+          fi
+        env:
+          CLEANUP_DRAFTS_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}

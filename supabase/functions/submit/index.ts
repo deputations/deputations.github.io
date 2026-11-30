@@ -186,6 +186,20 @@ Deno.serve(async (req) => {
     body.submitterEmail ? `<${body.submitterEmail}>` : "",
     body.manualSourceDetails ? `Source: ${body.manualSourceDetails}` : "",
     body.seenAt ? `Seen at: ${body.seenAt}` : "",
+    // Expired-deadline flag (2026-11-30): keep the row — a human submitted it
+    // deliberately — but warn the reviewer the deadline already passed when
+    // the report came in, so a wrong date doesn't get published.
+    ((): string => {
+      const m = String(body.deadline || "").trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if (!m) return "";
+      const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+      if (Number.isNaN(d.getTime())) return "";
+      const now = new Date();
+      const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+      if (Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) < today)
+        return "⚠ deadline already passed at report time";
+      return "";
+    })(),
     "[public tip — verify before approving]",
   ].filter(Boolean).join(" · ");
 

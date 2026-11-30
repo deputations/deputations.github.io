@@ -547,6 +547,20 @@ function validateAndFixDates(it, now = new Date()) {
   return { nd: it.notification_date || '', ld: it.last_date_to_apply || '', confidence: 'low', fixNote: 'date-mismatch-needs-review' };
 }
 
+// Expiry gate (MUST stay in sync with isExpiredDeadline in
+// supabase/functions/extract/index.ts): a reliably-parsable last_date strictly
+// in the past means the cycle is closed — drop it instead of drafting/merging
+// a doomed row. After mapPasted() dates are baked to strict ISO, so anything
+// that is not strict ISO is "can't tell" and stays for a human to judge.
+function isExpiredDeadline(ld, now = new Date()) {
+  const m = String(ld || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return false;
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  if (Number.isNaN(d.getTime())) return false;
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) < today;
+}
+
 function mapPasted(it, jobId, label, year, i, sourceFileUrl) {
   const lvl = levelTok(it.level || it.req_level1 || '');   // keeps "13A"
   const mc = minCode(it.ministry);
@@ -653,6 +667,7 @@ function summarizeIngest(r) {
   if (r.duplicatesFlagged) p.push(`${r.duplicatesFlagged} possible dup${r.duplicatesFlagged > 1 ? 's' : ''}`);
   if (r.unchanged) p.push(`${r.unchanged} unchanged`);
   if (r.skipped) p.push(`${r.skipped} skipped (already exist or rejected)`);
+  if (r.expiredDropped) p.push(`${r.expiredDropped} dropped (deadline already passed)`);
   return '✅ ' + (p.length ? p.join(', ') : 'nothing to import');
 }
 
@@ -661,7 +676,15 @@ function summarizeIngest(r) {
 async function applyMergeImport(rows) {
   const sel = ['id', 'status', 'dedup_key', 'match_key', 'source_type',
     'source_category', 'source_file_url', ...CONTENT_FIELDS].join(',');
-  const keyed = rows.map((r) => ({ r, ...keysOf(r) }));
+  // Expiry gate (mirrors extract/index.ts isExpiredDeadline): drop rows whose
+  // last date is reliably in the past — they would only sit in the Review
+  // queue expired. Rows without a last date (monitor candidates) pass through.
+  let expiredDropped = 0;
+  const liveRows = rows.filter((r) => {
+    if (isExpiredDeadline(r.last_date_to_apply)) { expiredDropped += 1; return false; }
+    return true;
+  });
+  const keyed = liveRows.map((r) => ({ r, ...keysOf(r) }));
   // Look up the exact-level key AND the empty-level twin of each post.
   const lookupKeys = [...new Set(keyed.flatMap((k) => [k.matchKey, k.emptyKey]).filter(Boolean))];
 
@@ -741,7 +764,7 @@ async function applyMergeImport(rows) {
     updatesQueued = updateRows.filter((u) => u.kind === 'update').length;
     duplicatesFlagged = updateRows.filter((u) => u.kind === 'duplicate').length;
   }
-  return { inserted, skipped, draftUpdated, updatesQueued, duplicatesFlagged, unchanged };
+  return { inserted, skipped, draftUpdated, updatesQueued, duplicatesFlagged, unchanged, expiredDropped };
 }
 
 async function importPasted(label, st) {
@@ -1311,7 +1334,7 @@ function wireApp() {
         updatesQueued: data.updates_queued || 0, duplicatesFlagged: data.duplicates_flagged || 0,
         unchanged: data.unchanged || 0,
       });
-      st.textContent = `${sum} (from ${data.candidates} candidate(s))` +
+      st.textContent = `${sum}${data.expired_dropped ? ` · ${data.expired_dropped} candidate(s) dropped (deadline already passed)` : ''} (from ${data.candidates} candidate(s))` +
         ((data.providers && data.providers.length) ? ` · via ${data.providers.join(', ')}` : '') +
         ' — see the Review & Updates tabs.';
       toast(sum);
